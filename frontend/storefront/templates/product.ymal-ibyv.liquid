@@ -4,7 +4,8 @@
   Fetched as /products/<handle>?view=ymal-ibyv. Returns JSON and nothing else:
 
     {"handles": ["first-eligible", "second", "third", "fourth"],
-     "styles":  ["FIRST STYLE", "SECOND STYLE", "THIRD STYLE", "FOURTH STYLE"]}
+     "styles":  ["FIRST STYLE", "SECOND STYLE", "THIRD STYLE", "FOURTH STYLE"],
+     "title":   "This product's own title"}
 
   The FIRST FOUR products of this product's Featured list that would actually
   appear in its YMAL row - the same rule ymal-widget.liquid applies before it
@@ -26,6 +27,9 @@
   (similarity.style_of). Handles cannot stand in for it: one style's colorways
   carry different handle patterns (custom-jersey-1-2-characters-cotton-... and
   customizable-number-jersey-cotton-... are the same sweater).
+
+  `title` is the product this list belongs to - the one the shopper viewed. The
+  row prints it under each card: "Because you viewed <title>".
 
   Liquid, not the browser, because only Liquid can read the metafield and the
   live product objects it references.
@@ -66,4 +70,4 @@
     assign ymal_count = ymal_count | plus: 1
   endfor
 -%}
-{"handles": [{{ ymal_handles }}], "styles": [{{ ymal_styles }}]}
+{"handles": [{{ ymal_handles }}], "styles": [{{ ymal_styles }}], "title": {{ product.title | strip | json }} }
