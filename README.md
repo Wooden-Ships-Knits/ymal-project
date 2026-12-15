@@ -169,7 +169,19 @@ On the VM, in `crontab -e`. 12:00 UTC is 20:00 Makassar - see
 
 ```
 0 12 * * * cd ~/ymal-project && docker compose run --rm api python -m scripts.nightly >> ~/ymal-nightly.log 2>&1
+0 4,5 * * * [ "$(TZ=America/New_York date +\%H)" = "00" ] && cd ~/ymal-project && docker compose run --rm api python -m scripts.nightly --skip-copurchase >> ~/ymal-nightly.log 2>&1
 ```
+
+The second line is a refresh at midnight New York time, so the store-wide
+lists (Top Selling, Trending, New Arrivals) and eligibility start the US day
+current. Midnight there is 04:00 UTC under EDT and 05:00 UTC under EST; cron
+here runs on UTC and cannot follow daylight saving, so it fires at both and
+the date check lets through only the one that is midnight in New York. The
+`%` is escaped because cron treats a bare `%` as a newline.
+
+`--skip-copurchase` leaves out the slow co-purchase step: the pairs it learns
+barely move between two runs twelve hours apart, and the 12:00 run still does
+it daily.
 
 This matches how the sibling stack on the same VM runs its warehouse syncs, all
 of which use `docker compose run --rm api`. Do not reintroduce a separate

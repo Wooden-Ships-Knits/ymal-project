@@ -3,8 +3,8 @@
  *
  * Pure functions only, no browser. The storefront script also fetches and
  * renders, but these are the decisions that can quietly show the wrong thing:
- * which products are candidates, which are excluded, and what order they
- * appear in.
+ * which views count, which products are excluded, what order they appear in,
+ * and which view each card is credited to.
  *
  * Run:  node --test frontend/storefront/tests/ymal-inspired.test.js
  *
@@ -20,134 +20,129 @@ const ibyv = require('../assets/ymal-inspired.js');
 
 const letters = (s) => s.split('');
 
-test.describe('candidates', () => {
-  test.it('takes at most 4 from each source, in source order', () => {
-    const sources = [letters('abcde'), letters('fg')];
-    assert.deepEqual(ibyv.candidates(sources, 4), letters('abcdfg'));
+const DAY = 24 * 60 * 60 * 1000;
+const NOW = Date.UTC(2026, 11, 14);
+const view = (handle, daysAgo) => ({ handle, ts: NOW - daysAgo * DAY });
+
+test.describe('recentSources', () => {
+  const pick = (viewed, options) =>
+    ibyv.recentSources(viewed, { current: '', now: NOW, maxAgeDays: 30, limit: 5, ...options });
+
+  test.it('ignores views older than the window', () => {
+    // The complaint this rule answers: a product opened months ago was still
+    // feeding the row.
+    assert.deepEqual(pick([view('a', 0), view('b', 29), view('c', 31), view('d', 120)]), ['a', 'b']);
   });
 
-  test.it('keeps the first occurrence of a duplicate', () => {
-    // Two viewed products often recommend the same thing.
-    assert.deepEqual(ibyv.candidates([letters('ab'), letters('bc')], 4), letters('abc'));
+  test.it('keeps a view exactly on the edge of the window', () => {
+    assert.deepEqual(pick([view('a', 30)]), ['a']);
   });
 
-  test.it('ignores empty and missing sources', () => {
-    // A source is empty when that product's Featured list had nothing
-    // eligible, or its fetch failed.
-    assert.deepEqual(ibyv.candidates([[], null, letters('ab'), undefined], 4), letters('ab'));
+  test.it('is empty when every view is old', () => {
+    assert.deepEqual(pick([view('a', 45), view('b', 90)]), []);
   });
 
-  test.it('returns nothing for no history', () => {
-    assert.deepEqual(ibyv.candidates([], 4), []);
-  });
-});
-
-test.describe('exclude', () => {
-  test.it('drops viewed, in-cart and current products', () => {
-    const excluded = new Set(['b', 'd']);
-    assert.deepEqual(ibyv.exclude(letters('abcde'), excluded), letters('ace'));
+  test.it('skips the product on this page without using up a place', () => {
+    const viewed = letters('abcdef').map((h, i) => view(h, i));
+    assert.deepEqual(pick(viewed, { current: 'a' }), letters('bcdef'));
   });
 
-  test.it('leaves the input untouched when nothing is excluded', () => {
-    assert.deepEqual(ibyv.exclude(letters('abc'), new Set()), letters('abc'));
-  });
-});
-
-test.describe('seededOrder', () => {
-  const twenty = letters('abcdefghijklmnopqrst');
-
-  test.it('is the same order for the same seed', () => {
-    // Shuffle once per visit: the seed lives for the visit, so every page load
-    // in that visit must produce the identical row.
-    assert.deepEqual(ibyv.seededOrder(twenty, 'visit-1'), ibyv.seededOrder(twenty, 'visit-1'));
+  test.it('takes at most `limit`, newest first', () => {
+    const viewed = letters('abcdefg').map((h, i) => view(h, i));
+    assert.deepEqual(pick(viewed), letters('abcde'));
   });
 
-  test.it('is a reordering, never adds or drops a product', () => {
-    const ordered = ibyv.seededOrder(twenty, 'visit-1');
-    assert.deepEqual([...ordered].sort(), [...twenty].sort());
-  });
-
-  test.it('differs between visits', () => {
-    assert.notDeepEqual(ibyv.seededOrder(twenty, 'visit-1'), ibyv.seededOrder(twenty, 'visit-2'));
-  });
-
-  test.it('actually shuffles rather than returning the input order', () => {
-    assert.notDeepEqual(ibyv.seededOrder(twenty, 'visit-1'), twenty);
-  });
-
-  test.it('keeps existing products in the same relative order as history grows', () => {
-    // Viewing another product adds candidates mid-visit. The products already
-    // on show must not jump around - new ones slot in between them.
-    const before = ibyv.seededOrder(letters('abcdefghij'), 'visit-1');
-    const after = ibyv.seededOrder(letters('abcdefghijklmn'), 'visit-1');
-    const survivors = after.filter((h) => before.includes(h));
-    assert.deepEqual(survivors, before);
-  });
-
-  test.it('does not mutate its input', () => {
-    const input = letters('abcdef');
-    ibyv.seededOrder(input, 'visit-1');
-    assert.deepEqual(input, letters('abcdef'));
-  });
-});
-
-test.describe('uniqueStyles', () => {
-  test.it('keeps only the first colorway of each style', () => {
-    // Two viewed products recommending different colorways of one jersey
-    // filled the row with that jersey.
-    const styles = { a: 'JERSEY', b: 'CREW', c: 'JERSEY', d: 'JERSEY', e: 'CARDIGAN' };
-    assert.deepEqual(ibyv.uniqueStyles(letters('abcde'), styles), letters('abe'));
-  });
-
-  test.it('treats a product with no known style as its own style', () => {
-    // A template from before styles were sent: nothing is dropped.
-    assert.deepEqual(ibyv.uniqueStyles(letters('abc'), { a: 'JERSEY' }), letters('abc'));
-    assert.deepEqual(ibyv.uniqueStyles(letters('abc'), undefined), letters('abc'));
-  });
-
-  test.it('does not mutate its input', () => {
-    const input = letters('abc');
-    ibyv.uniqueStyles(input, { a: 'X', b: 'X', c: 'X' });
-    assert.deepEqual(input, letters('abc'));
+  test.it('ignores damaged entries and entries with no time', () => {
+    const viewed = [null, {}, { handle: 'a' }, { handle: 'b', ts: 'x' }, { handle: 'c', ts: NaN }, view('d', 1)];
+    assert.deepEqual(pick(viewed), ['d']);
+    assert.deepEqual(pick(undefined), []);
   });
 });
 
 test.describe('plan', () => {
-  test.it('shows one colorway per style, the one the visit shuffle put first', () => {
-    const styles = { a: 'JERSEY', b: 'JERSEY', c: 'JERSEY', d: 'CREW', e: 'CREW', f: 'CARDIGAN' };
-    const planned = ibyv.plan({
-      sources: [letters('abcd'), letters('ef')],
-      perSource: 4,
-      excluded: new Set(),
-      seed: 'visit-1',
-      styles,
-    });
-    const ordered = ibyv.seededOrder(letters('abcdef'), 'visit-1');
-    const firstOf = (style) => ordered.find((h) => styles[h] === style);
+  const plan = (sources, options) =>
+    ibyv.plan({ sources, perSource: 4, excluded: new Set(), ...options });
+  const handles = (planned) => planned.map((p) => p.handle);
 
-    assert.equal(planned.length, 3);
-    assert.deepEqual([...planned].sort(), [firstOf('JERSEY'), firstOf('CREW'), firstOf('CARDIGAN')].sort());
-    assert.deepEqual(planned, ordered.filter((h) => planned.includes(h)));
+  test.it('takes turns between views, latest view first', () => {
+    const planned = plan([letters('abc'), letters('xyz')]);
+    assert.deepEqual(handles(planned), letters('axbycz'));
+    assert.deepEqual(planned.map((p) => p.source), [0, 1, 0, 1, 0, 1]);
   });
 
-  test.it('combines, excludes and orders in one step', () => {
-    const planned = ibyv.plan({
-      sources: [letters('abcd'), letters('cdef')],
-      perSource: 4,
-      excluded: new Set(['a', 'f']),
-      seed: 'visit-1',
-    });
-    assert.deepEqual([...planned].sort(), letters('bcde'));
-    assert.deepEqual(planned, ibyv.seededOrder(letters('bcde'), 'visit-1'));
+  test.it('puts a product several views recommend first', () => {
+    const planned = plan([letters('abm'), letters('xym')]);
+    assert.deepEqual(handles(planned), letters('maxby'));
   });
 
-  test.it('is empty when everything is excluded', () => {
-    const planned = ibyv.plan({
-      sources: [letters('ab')],
-      perSource: 4,
-      excluded: new Set(['a', 'b']),
-      seed: 'visit-1',
-    });
-    assert.deepEqual(planned, []);
+  test.it('credits a shared product to the most recent view', () => {
+    const planned = plan([letters('am'), letters('mx')]);
+    assert.deepEqual(planned[0], { handle: 'm', source: 0 });
+  });
+
+  test.it('takes at most perSource from each view', () => {
+    assert.deepEqual(handles(plan([letters('abcdef')])), letters('abcd'));
+  });
+
+  test.it('drops excluded products, and the next pick moves up', () => {
+    // 'a' is already viewed. 'b' becomes the latest view's best pick and still
+    // leads, rather than falling behind every other view's first.
+    const planned = plan([letters('abc'), letters('xyz')], { excluded: new Set(['a']) });
+    assert.deepEqual(handles(planned), letters('bxcyz'));
+  });
+
+  test.it('shows one colorway per style, the one the latest view recommended', () => {
+    const styles = { a: 'JERSEY', b: 'CREW', c: 'JERSEY', d: 'CARDIGAN' };
+    const planned = plan([letters('ab'), letters('cd')], { styles });
+    assert.deepEqual(handles(planned), letters('abd'));
+  });
+
+  test.it('counts different colorways of one style as agreement', () => {
+    const styles = { b: 'JERSEY', y: 'JERSEY' };
+    const planned = plan([letters('ab'), letters('xy')], { styles });
+    assert.deepEqual(planned[0], { handle: 'b', source: 0 });
+  });
+
+  test.it('gives one view one vote, however many colorways it lists', () => {
+    const styles = { b: 'JERSEY', c: 'JERSEY', d: 'JERSEY' };
+    assert.deepEqual(handles(plan([letters('abcd')], { styles })), letters('ab'));
+  });
+
+  test.it('ignores empty and missing sources, keeping the credit right', () => {
+    // A source is empty when that product had nothing eligible, or its fetch
+    // failed. The index must still point at the view it came from.
+    assert.deepEqual(plan([[], null, letters('a'), undefined]), [{ handle: 'a', source: 2 }]);
+  });
+
+  test.it('is the same every time', () => {
+    const sources = [letters('abcd'), letters('cefg'), letters('hbij')];
+    assert.deepEqual(plan(sources), plan(sources));
+  });
+
+  test.it('is empty with no views, or when everything is excluded', () => {
+    assert.deepEqual(plan([]), []);
+    assert.deepEqual(plan([letters('ab')], { excluded: new Set(['a', 'b']) }), []);
+  });
+
+  test.it('does not mutate its input', () => {
+    const sources = [letters('abc'), letters('cb')];
+    plan(sources, { excluded: new Set(['a']) });
+    assert.deepEqual(sources, [letters('abc'), letters('cb')]);
+  });
+});
+
+test.describe('reasonText', () => {
+  test.it('joins the label and the product name', () => {
+    assert.equal(ibyv.reasonText('Because you viewed', 'PERFECT TEE COTTON'), 'Because you viewed PERFECT TEE COTTON');
+  });
+
+  test.it('is empty without a label or a title, so no line is drawn', () => {
+    assert.equal(ibyv.reasonText('', 'PERFECT TEE'), '');
+    assert.equal(ibyv.reasonText('Because you viewed', ''), '');
+    assert.equal(ibyv.reasonText(undefined, undefined), '');
+  });
+
+  test.it('leaves the *SALE* marker out of the name', () => {
+    assert.equal(ibyv.reasonText('Because you viewed', '*SALE* SUZY V'), 'Because you viewed SUZY V');
   });
 });

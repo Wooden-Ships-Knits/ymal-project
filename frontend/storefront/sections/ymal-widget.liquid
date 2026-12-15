@@ -14,6 +14,12 @@
   backend/scripts/publish_eligibility.py). An ineligible product is skipped, so
   a YMAL row can be shorter than the requested count. That is correct: showing
   a fixed-stock or markdown product is the failure YMAL exists to prevent.
+
+  "YMAL - Top Sellers collection" takes its products from the collection picked
+  in "Collection to mirror" - the store's own TOP SELLERS - but is otherwise a
+  YMAL row: the same eligibility gate, the console's Exclude by Tag list
+  (no-mynts), and tracked under the name in "Count in Analytics as", so
+  Analytics and an A/B test carry on under the same name as before.
 {%- endcomment -%}
 {%- liquid
   comment
@@ -37,11 +43,19 @@
     Each shopper sees one, both groups run over the same days, so a promotion
     or a good week lands on both arms equally. Running A one week and B the
     next would not: the weeks differ in ways nobody can subtract afterwards.
+
+    The Top Sellers collection reports under the name the section is set to:
+    a homepage MYNTS row continues Top Selling, a product-page YMAL row
+    continues Featured. A setting rather than one fixed name, because the same
+    collection now fills both, and one name would add the two rows together.
   endcomment
   assign ymal_block = ymal_source
+  if ymal_source == 'top_sellers_collection'
+    assign ymal_block = section.settings.report_as | default: 'top_selling'
+  endif
   assign ymal_ab = section.settings.ab_group | default: 'none'
   unless ymal_ab == 'none'
-    assign ymal_block = ymal_source | append: '_' | append: ymal_ab
+    assign ymal_block = ymal_block | append: '_' | append: ymal_ab
   endunless
 
   comment
@@ -86,7 +100,17 @@
       assign ymal_items = shop.metafields.ymal.top_selling.value
     when 'new_arrivals'
       assign ymal_items = shop.metafields.ymal.new_arrivals.value
+    when 'top_sellers_collection'
+      assign ymal_items = section.settings.source_collection.products
   endcase
+
+  comment
+    The console's Exclude by Tag list (lower-cased tags). The nightly build
+    already leaves these out of the published Top Selling and Trending lists;
+    a collection is not built by YMAL, so for the Top Sellers collection the
+    same tags are checked here, at render.
+  endcomment
+  assign ymal_excluded_tags = shop.metafields.ymal.config.value.excluded_tags
 
   comment
     Count the eligible products up front so the whole section can be dropped
@@ -106,6 +130,19 @@
       endunless
       if ymal_item.title contains '*SALE*'
         continue
+      endif
+      if ymal_source == 'top_sellers_collection' and ymal_excluded_tags
+        assign ymal_skip = false
+        for ymal_tag in ymal_item.tags
+          assign ymal_tag_lc = ymal_tag | strip | downcase
+          if ymal_excluded_tags contains ymal_tag_lc
+            assign ymal_skip = true
+            break
+          endif
+        endfor
+        if ymal_skip
+          continue
+        endif
       endif
       assign ymal_eligible_count = ymal_eligible_count | plus: 1
     endfor
@@ -169,7 +206,7 @@
     {%- if section.settings.enable_carousel -%}
       <carousel-slider class="carousel block collection-slider">
     {%- endif -%}
-    <h2 class="hometitle h4 align-center has-paging{% if section.settings.enable_carousel %} slider-nav{% endif %}" data-cc-animate data-cc-animate-delay="0.3s">
+    <h2 class="hometitle h4 has-paging{% if section.settings.enable_carousel %} slider-nav{% endif %}" data-cc-animate data-cc-animate-delay="0.3s">
       {% if section.settings.enable_carousel %}
         <button name="prev" class="slider-nav__btn has-ltr-icon">
           <span class="visually-hidden">{{ 'general.slider.previous' | t }}</span>
@@ -281,6 +318,19 @@
                 if product.title contains '*SALE*'
                   continue
                 endif
+                if ymal_source == 'top_sellers_collection' and ymal_excluded_tags
+                  assign ymal_skip = false
+                  for ymal_tag in product.tags
+                    assign ymal_tag_lc = ymal_tag | strip | downcase
+                    if ymal_excluded_tags contains ymal_tag_lc
+                      assign ymal_skip = true
+                      break
+                    endif
+                  endfor
+                  if ymal_skip
+                    continue
+                  endif
+                endif
               endif
 
               if section.settings.enable_carousel
@@ -307,10 +357,19 @@
     </div>
   {% endif %}
 </div>
+{%- comment -%}
+  Homepage A/B group B shows this row last, between "Our journey" and the
+  footer, so Back To Top moves here (CSS hides the copy under the video while
+  this one is on the page; group A removes this whole section).
+{%- endcomment -%}
+{%- if template.name == 'index' and section.id contains 'ymal_widget_BCVhdJ' -%}
+  {%- render 'back-to-top-button', placement: 'home-last' -%}
+{%- endif -%}
 {%- endif -%}
 {%- comment -%}
   Tracking. Only for YMAL rows - a collection row is the theme's own and is not
-  ours to measure.
+  ours to measure. The Top Sellers collection IS tracked, under the name in
+  "Count in Analytics as" (see ymal_block above).
 
   Calls window.ymalTrack if assets/ymal-track.js is loaded, and does nothing at
   all if it is not, so this section can ship before tracking does.
@@ -441,6 +500,22 @@
   }
   {%- endif -%}
 
+  {%- comment -%}
+    The title is left-justified. With the carousel on, the container has no
+    side padding on phones, so the title takes the container padding the
+    cards get (slider--mobile-container-pad).
+    It also clips (overflow: hidden) on phones, and the title is set larger
+    than the h2 in the template's custom CSS while inheriting the h2's
+    line-height in px - so its letters rose above the container and lost
+    their tops. line-height: 1 sizes the line to the title's own font.
+  {%- endcomment -%}
+  @media (max-width: 767px) {
+    #shopify-section-{{ section.id }} .container--not-mobile .has-paging__title {
+      padding-inline-start: var(--container-pad-x);
+      line-height: 1;
+    }
+  }
+
   /* Slider Navigation Button Styles */
   .slider-nav__btn {
     position: absolute;
@@ -488,7 +563,7 @@
       "id": "ymal_source",
       "label": "Products from",
       "default": "collection",
-      "info": "YMAL lists are built nightly and filtered at render, so sold-out, markdown and fixed-stock products never appear. Featured needs a product page to be about.",
+      "info": "YMAL lists are built nightly and filtered at render, so sold-out, markdown and fixed-stock products never appear. Featured needs a product page to be about. Top Sellers collection shows the collection below, filtered the same way and still tracked in Analytics.",
       "options": [
         {
           "value": "collection",
@@ -507,6 +582,10 @@
           "label": "YMAL - Top Selling"
         },
         {
+          "value": "top_sellers_collection",
+          "label": "YMAL - Top Sellers collection"
+        },
+        {
           "value": "new_arrivals",
           "label": "YMAL - New Arrivals"
         }
@@ -516,7 +595,24 @@
       "type": "collection",
       "id": "source_collection",
       "label": "Collection to mirror",
-      "info": "Used only when \"Products from\" is set to a collection."
+      "info": "Used when \"Products from\" is set to a collection or to YMAL - Top Sellers collection."
+    },
+    {
+      "type": "select",
+      "id": "report_as",
+      "label": "Count in Analytics as",
+      "default": "top_selling",
+      "info": "Used only with YMAL - Top Sellers collection. Homepage MYNTS: Top Selling. Product page YMAL row: Featured.",
+      "options": [
+        {
+          "value": "top_selling",
+          "label": "Top Selling / MYNTS"
+        },
+        {
+          "value": "featured",
+          "label": "Featured / YMAL"
+        }
+      ]
     },
     {
       "type": "select",

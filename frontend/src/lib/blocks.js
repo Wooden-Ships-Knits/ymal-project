@@ -51,7 +51,7 @@ export const BLOCKS = [
     id: 'inspired_by_views',
     label: 'Inspired By Your Views',
     description:
-      "The top 4 Featured products of the shopper's last 5 viewed products, minus anything already viewed or in the cart, shuffled once per visit.",
+      "The top 4 Featured products of the shopper's last 5 recently viewed products, minus anything already viewed or in the cart, latest view first.",
     requiresAnchor: false,
     defaultHeading: 'Inspired By Your Views',
     defaultSlots: 4,

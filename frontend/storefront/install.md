@@ -242,8 +242,9 @@ different lists. Every store works this way, Wiser almost certainly included.
 ## Inspired By Your Views
 
 A row built from the shopper's own browsing: the first 4 Featured products of
-each of their last 5 viewed products, minus anything already viewed or in the
-cart, shuffled once per visit. Product pages only.
+each of their last 5 products viewed in the past 30 days, minus anything already
+viewed or in the cart, latest view first. Each card says which view it came
+from. Product pages only.
 
 ### Requires the Recently Viewed recorder
 
@@ -271,18 +272,27 @@ be offered anywhere else.
 
 ### What it does, precisely
 
-1. Takes the last 5 viewed products, **not counting the one on this page** - its
-   Featured top 4 is what the YMAL row on the same page already shows.
+1. Takes the last 5 products viewed **in the past 30 days**, **not counting the
+   one on this page** - its Featured top 4 is what the YMAL row on the same page
+   already shows. The window is the section setting *Only use views from the
+   last*. With nothing viewed inside it, the row stays hidden.
 2. For each, fetches `?view=ymal-ibyv`: the first 4 of its Featured list that
    pass the same gate as the YMAL row (in stock, eligible, no `*SALE*`, not
    itself). Skipped products do not count toward the four.
 3. Combines them, dropping duplicates, anything in the shopper's viewing
    history, anything in the cart, and this product.
-4. Orders them by a seed kept in `sessionStorage`: the same order on every page
-   of a visit, a new order next visit, and products already on show keep their
-   relative order when browsing adds more.
+4. Orders them: a style recommended by several of those views first, then the
+   latest view's best pick, the view before's best pick, and so on. One
+   colorway per style. Nothing is random.
 5. Fetches cards via `?view=ymal-block` until the row is full, and unhides the
    section only if at least one survived.
+6. Prints "Because you viewed <product>" under each card, naming the most recent
+   view that recommended it. The wording is the section setting *Reason under
+   each card*; empty hides the line.
+
+`ymal-inspired.js`, `ymal-inspired.liquid` and `product.ymal-ibyv.liquid` go
+together. With an older template or section the row still works, without the
+reason line.
 
 It does nothing until the shopper scrolls within about 600px of it, so it never
 competes with the product page itself loading.

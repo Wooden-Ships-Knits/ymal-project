@@ -1,28 +1,38 @@
 /*
  * YMAL — Inspired By Your Views.
  *
- * Builds a row from the shopper's browsing history: the first 4 Featured
- * products of each of their last 5 viewed products, minus anything they have
- * already viewed or put in the cart, shuffled once per visit.
+ * Builds a row from what the shopper has been looking at LATELY: the first 4
+ * Featured products of each of their last 5 products viewed in the past 30
+ * days, minus anything they have already viewed or put in the cart.
  *
  *   history (localStorage, written by the Recently Viewed recorder)
- *     -> last 5 viewed, not counting the product on this page
+ *     -> last 5 viewed within the window, not counting the product on this page
  *     -> /products/<h>?view=ymal-ibyv   first 4 that would appear in its YMAL row
- *     -> combine, drop duplicates, drop viewed + in cart + this product
- *     -> order by a seed that lives for the visit
+ *     -> drop viewed + in cart + this product
+ *     -> rank: recommended by several views first, then the latest view's best
+ *        pick, the view before's best pick, and so on
  *     -> one colorway per style
  *     -> /products/<h>?view=ymal-block  the theme's own product card
+ *     -> "Because you viewed <title>" under each card
  *
  * WHY THIS PRODUCT IS NOT A SOURCE. On a product page the recorder has just
  * added it to the history, so it would always be one of the last 5. Its
  * Featured top 4 is exactly what the YMAL row on the same page already shows,
  * and repeating those products a scroll later adds nothing.
  *
- * SHUFFLED ONCE PER VISIT. Each product's position comes from a hash of the
- * visit's seed and its handle, never from the list it is in. So the order is
- * identical on every page of a visit, a new visit gets a new order, and when
- * browsing adds candidates mid-visit the products already on show keep their
- * relative order - new ones slot in between rather than reshuffling the row.
+ * WHY A WINDOW. The history is kept for as long as the browser keeps it, and
+ * every entry carries the time it was viewed. Before the window, a sweater
+ * opened four months ago fed the row exactly as much as one opened a minute
+ * ago - and because Featured stays inside the source's season, it brought last
+ * season's products with it. A shopper with nothing viewed inside the window
+ * gets no row, the same as a first-time visitor.
+ *
+ * WHY RANKED, NOT SHUFFLED. The row used to be shuffled once per visit, so
+ * only about one card in five came from the product the shopper had just
+ * looked at, and nothing on the page could say why a card was there. The order
+ * is now decided by the views themselves and each card names the view behind
+ * it. The row still changes as the shopper browses - a new view is a new first
+ * source - but never at random.
  *
  * The same file is loaded by `node --test`. The pure functions are exported for
  * that; the browser half only runs where there is a document.
@@ -32,94 +42,115 @@
 
   var PER_SOURCE = 4;
   var SOURCES = 5;
+  var MAX_AGE_DAYS = 30;
+  var DAY_MS = 24 * 60 * 60 * 1000;
 
   // ---------------------------------------------------------------------------
   // Pure functions - tested in frontend/storefront/tests/ymal-inspired.test.js
   // ---------------------------------------------------------------------------
 
-  // FNV-1a, 32-bit. Deterministic in every browser and in Node, which a
-  // Math.random shuffle is not - and determinism is what keeps the order fixed
-  // for the whole visit.
-  function hash(text) {
-    var h = 0x811c9dc5;
-    for (var i = 0; i < text.length; i++) {
-      h ^= text.charCodeAt(i);
-      h = Math.imul(h, 0x01000193);
-    }
-    return h >>> 0;
-  }
-
-  // The first `perSource` of each source, in source order, duplicates dropped
-  // at their later appearance. A source is null or empty when that product had
-  // nothing eligible or its fetch failed.
-  function candidates(sources, perSource) {
-    var seen = {};
+  // The handles the row is built from: the newest `limit` entries viewed within
+  // `maxAgeDays` of `now`, skipping the product on this page. `viewed` is the
+  // recorder's list, newest first, each entry { handle, ts }.
+  //
+  // An entry with no usable time is treated as too old. The recorder has
+  // written `ts` since its first version, so this only meets damaged storage,
+  // and a view that cannot be shown to be recent must not drive the row.
+  function recentSources(viewed, options) {
+    var cutoff = options.now - options.maxAgeDays * DAY_MS;
     var out = [];
-    (sources || []).forEach(function (source) {
-      if (!source || !source.length) return;
-      source.slice(0, perSource).forEach(function (handle) {
-        if (!handle || seen[handle]) return;
-        seen[handle] = true;
-        out.push(handle);
-      });
+    (viewed || []).forEach(function (entry) {
+      if (out.length >= options.limit) return;
+      if (!entry || !entry.handle || entry.handle === options.current) return;
+      if (typeof entry.ts !== 'number' || !isFinite(entry.ts)) return;
+      if (entry.ts < cutoff) return;
+      if (out.indexOf(entry.handle) !== -1) return;
+      out.push(entry.handle);
     });
     return out;
   }
 
-  function exclude(handles, excluded) {
-    return handles.filter(function (handle) {
-      return !excluded.has(handle);
-    });
-  }
+  // What the row shows, in order: [{ handle, source }], where `source` is the
+  // index of the most recent view that recommended it - the one the card's
+  // "Because you viewed" line names.
+  //
+  // `sources` runs newest view first; each is that product's Featured handles,
+  // best first, or null/empty when it had nothing eligible or its fetch failed.
+  //
+  //   1. Excluded products are dropped from each source BEFORE counting, so a
+  //      source whose best pick the shopper has already seen still leads with
+  //      its next one rather than falling behind every other source.
+  //   2. Products are grouped by STYLE. A style's colorways are separate
+  //      products with separate handles, and two viewed products often
+  //      recommend different colorways of the same sweater. Counted per handle
+  //      that is two weak recommendations and two cards of one jersey; counted
+  //      per style it is one strong recommendation and one card. The colorway
+  //      shown is the one the most recent view recommended. A handle with no
+  //      known style counts as a style of its own.
+  //   3. Order: styles recommended by more views first. Then by how high the
+  //      style sat in a source's list, then by how recent that view was - which
+  //      is a round robin: the latest view's best pick, the view before's best
+  //      pick, ..., then everyone's second pick. Handle last, so the order is
+  //      total and the same in every browser.
+  function plan(options) {
+    var excluded = options.excluded || new Set();
+    var styles = options.styles || {};
+    var byStyle = Object.create(null);
+    var entries = [];
 
-  // Sorted by hash(seed | handle), never shuffled in place. A product's rank
-  // depends only on itself and the seed, which is what makes it stable as the
-  // candidate list grows. Ties broken by handle so the result is total.
-  function seededOrder(handles, seed) {
-    return handles
-      .map(function (handle) {
-        return { handle: handle, rank: hash(String(seed) + '|' + handle) };
-      })
+    (options.sources || []).forEach(function (source, sourceIndex) {
+      if (!source || !source.length) return;
+      var counted = Object.create(null);
+      source
+        .filter(function (handle) { return handle && !excluded.has(handle); })
+        .slice(0, options.perSource)
+        .forEach(function (handle, pick) {
+          var key = styles[handle] || handle;
+          // One vote per view, however many colorways of the style it lists.
+          if (counted[key]) return;
+          counted[key] = true;
+
+          var entry = byStyle[key];
+          if (!entry) {
+            entry = byStyle[key] = {
+              handle: handle, source: sourceIndex, votes: 0, pick: pick
+            };
+            entries.push(entry);
+          }
+          entry.votes += 1;
+          if (pick < entry.pick) entry.pick = pick;
+        });
+    });
+
+    return entries
       .sort(function (a, b) {
-        if (a.rank !== b.rank) return a.rank - b.rank;
+        if (a.votes !== b.votes) return b.votes - a.votes;
+        if (a.pick !== b.pick) return a.pick - b.pick;
+        if (a.source !== b.source) return a.source - b.source;
         return a.handle < b.handle ? -1 : a.handle > b.handle ? 1 : 0;
       })
-      .map(function (item) {
-        return item.handle;
+      .map(function (entry) {
+        return { handle: entry.handle, source: entry.source };
       });
   }
 
-  // One card per style. A style's colorways are separate products with
-  // separate handles, and two viewed products often recommend different
-  // colorways of the same sweater - which filled the row with one jersey.
-  // Runs AFTER ordering, so the colorway kept is whichever the visit's shuffle
-  // put first, and that stays the same for the whole visit. A handle with no
-  // known style counts as a style of its own.
-  function uniqueStyles(handles, styles) {
-    var seen = Object.create(null);
-    return handles.filter(function (handle) {
-      var key = (styles && styles[handle]) || handle;
-      if (seen[key]) return false;
-      seen[key] = true;
-      return true;
-    });
-  }
-
-  function plan(options) {
-    var pool = candidates(options.sources, options.perSource);
-    var ordered = seededOrder(exclude(pool, options.excluded), options.seed);
-    return uniqueStyles(ordered, options.styles);
+  // The line under a card. Empty when there is no label (the section setting
+  // was cleared, or an older section file is installed) or no title (an older
+  // ymal-ibyv template), and then no line is drawn at all. The *SALE* marker
+  // is a merchandising flag in the title, not part of the product's name.
+  function reasonText(label, title) {
+    var prefix = String(label || '').trim();
+    var name = String(title || '').replace(/\*SALE\*/gi, ' ').replace(/\s+/g, ' ').trim();
+    return prefix && name ? prefix + ' ' + name : '';
   }
 
   var api = {
-    hash: hash,
-    candidates: candidates,
-    exclude: exclude,
-    seededOrder: seededOrder,
-    uniqueStyles: uniqueStyles,
+    recentSources: recentSources,
     plan: plan,
+    reasonText: reasonText,
     PER_SOURCE: PER_SOURCE,
-    SOURCES: SOURCES
+    SOURCES: SOURCES,
+    MAX_AGE_DAYS: MAX_AGE_DAYS
   };
 
   if (typeof module === 'object' && module.exports) {
@@ -137,7 +168,6 @@
   root.__ymalInspired = true;
 
   var VIEWED_KEY = 'ymal:viewed';
-  var SEED_KEY = 'ymal:ibyv-seed';
   var BLOCK = 'inspired_by_views';
 
   function readViewed() {
@@ -151,30 +181,16 @@
     }
   }
 
-  function visitSeed() {
-    try {
-      var seed = root.sessionStorage.getItem(SEED_KEY);
-      if (!seed) {
-        seed = Math.random().toString(36).slice(2);
-        root.sessionStorage.setItem(SEED_KEY, seed);
-      }
-      return seed;
-    } catch (e) {
-      // Without sessionStorage there is no visit to be stable across; a
-      // per-page seed is the honest fallback.
-      return Math.random().toString(36).slice(2);
-    }
-  }
-
   function getText(url) {
     return fetch(url, { credentials: 'same-origin' })
       .then(function (res) { return res.ok ? res.text() : ''; })
       .catch(function () { return ''; });
   }
 
-  // { handles, styles } - styles[i] is the style of handles[i]. A template
-  // from before styles were added has no `styles`, and every product then
-  // counts as its own style, which is how the row behaved before.
+  // { handles, styles, title } - styles[i] is the style of handles[i], and
+  // title is the viewed product's own, for the "Because you viewed" line. An
+  // older template has no `styles` (every product then counts as its own
+  // style) or no `title` (its cards then carry no line).
   function sourceFor(handle) {
     return getText('/products/' + encodeURIComponent(handle) + '?view=ymal-ibyv')
       .then(function (text) {
@@ -182,11 +198,12 @@
           var data = JSON.parse(text);
           return {
             handles: Array.isArray(data.handles) ? data.handles : [],
-            styles: Array.isArray(data.styles) ? data.styles : []
+            styles: Array.isArray(data.styles) ? data.styles : [],
+            title: typeof data.title === 'string' ? data.title : ''
           };
         } catch (e) {
           // Deleted, unpublished or renamed product - no source, not an error.
-          return { handles: [], styles: [] };
+          return { handles: [], styles: [], title: '' };
         }
       });
   }
@@ -228,15 +245,31 @@
       }
       var batch = ordered.slice(cursor, cursor + slots * 2);
       cursor += batch.length;
-      return Promise.all(batch.map(cardFor)).then(function (cards) {
-        cards.forEach(function (html, i) {
-          if (html && shown.length < slots) shown.push({ handle: batch[i], html: html });
+      return Promise.all(batch.map(function (item) { return cardFor(item.handle); }))
+        .then(function (cards) {
+          cards.forEach(function (html, i) {
+            if (html && shown.length < slots) {
+              shown.push({ handle: batch[i].handle, reason: batch[i].reason, html: html });
+            }
+          });
+          return nextBatch();
         });
-        return nextBatch();
-      });
     }
 
     return nextBatch();
+  }
+
+  // "Because you viewed <title>", inside the card so it travels with it in the
+  // carousel. Put with the theme's own product text when that can be found, so
+  // it takes the same alignment; at the end of the card otherwise. Set as text,
+  // never as HTML - a product title is not markup.
+  function addReason(node, text) {
+    if (!text) return;
+    var line = document.createElement('p');
+    line.className = 'ymal-ibyv__reason';
+    line.setAttribute('data-ymal-reason', '');
+    line.textContent = text;
+    (node.querySelector('.product-info') || node).appendChild(line);
   }
 
   function render(section, cards) {
@@ -252,6 +285,7 @@
       if (!node) return;
       node.setAttribute('data-ymal-handle', card.handle);
       node.setAttribute('data-ymal-position', String(index + 1));
+      addReason(node, card.reason);
       if (carousel) {
         var slide = document.createElement('div');
         slide.className = 'slider__item';
@@ -300,6 +334,10 @@
     section.addEventListener('click', function (event) {
       var card = event.target.closest('[data-ymal-handle]');
       if (!card || !section.contains(card)) return;
+      // The "Because you viewed" line sits inside the card but leads nowhere.
+      // A tap on it is not a click on the product, and counting it would also
+      // credit this block with whatever the shopper buys next.
+      if (event.target.closest('[data-ymal-reason]')) return;
 
       track('ymal_click', {
         block: BLOCK,
@@ -336,15 +374,25 @@
     var current = section.getAttribute('data-ymal-current') || '';
     var pageType = section.getAttribute('data-ymal-page') || 'unknown';
     var slots = parseInt(section.getAttribute('data-ymal-slots'), 10) || 4;
+    // Both are section settings. An older section file sends neither: the
+    // window then falls back to the default and the cards carry no line.
+    var maxAgeDays = parseInt(section.getAttribute('data-ymal-max-age-days'), 10);
+    if (!(maxAgeDays > 0)) maxAgeDays = MAX_AGE_DAYS;
+    var reasonLabel = section.getAttribute('data-ymal-reason-label') || '';
 
-    var viewed = readViewed().map(function (item) { return item && item.handle; })
+    var history = readViewed();
+    var viewed = history.map(function (item) { return item && item.handle; })
       .filter(Boolean);
 
-    var sourceHandles = viewed
-      .filter(function (handle) { return handle !== current; })
-      .slice(0, SOURCES);
+    var sourceHandles = recentSources(history, {
+      current: current,
+      now: Date.now(),
+      maxAgeDays: maxAgeDays,
+      limit: SOURCES
+    });
 
-    // No history beyond this page: nothing to be inspired by. Stay hidden.
+    // Nothing viewed lately beyond this page: nothing to be inspired by. Stay
+    // hidden.
     if (!sourceHandles.length) return;
 
     Promise.all([
@@ -359,13 +407,20 @@
         });
       });
 
+      // Everything in the history is excluded, however long ago it was viewed:
+      // the window decides what the row is built FROM, not what the shopper
+      // has already seen.
       var excluded = new Set(viewed.concat(results[1], [current]));
       var ordered = plan({
         sources: sources.map(function (source) { return source.handles; }),
         perSource: PER_SOURCE,
         excluded: excluded,
-        seed: visitSeed(),
         styles: styles
+      }).map(function (item) {
+        return {
+          handle: item.handle,
+          reason: reasonText(reasonLabel, sources[item.source].title)
+        };
       });
       if (!ordered.length) return null;
       return fillCards(ordered, slots);

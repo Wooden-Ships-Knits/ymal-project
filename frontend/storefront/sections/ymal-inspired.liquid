@@ -45,6 +45,8 @@
   data-ymal-page="{{ ymal_page_type | escape }}"
   data-ymal-current="{{ product.handle | escape }}"
   data-ymal-slots="{{ section.settings.products_to_show }}"
+  data-ymal-max-age-days="{{ section.settings.max_age_days }}"
+  data-ymal-reason-label="{{ section.settings.reason_label | escape }}"
   hidden
 >
   {%- comment -%}
@@ -61,7 +63,7 @@
     {%- if ymal_carousel -%}
       <carousel-slider class="carousel block collection-slider">
     {%- endif -%}
-    <h2 class="hometitle h4 align-center has-paging{% if ymal_carousel %} slider-nav{% endif %}">
+    <h2 class="hometitle h4 has-paging{% if ymal_carousel %} slider-nav{% endif %}">
       {%- if ymal_carousel -%}
         <button name="prev" class="slider-nav__btn has-ltr-icon">
           <span class="visually-hidden">{{ 'general.slider.previous' | t }}</span>
@@ -87,6 +89,9 @@
     {%- endif -%}
   </div>
 </div>
+
+{%- comment -%} Outside the hidden row, so first-time visitors get it too. {%- endcomment -%}
+{%- render 'back-to-top-button', placement: 'product' -%}
 
 <script src="{{ 'ymal-inspired.js' | asset_url }}" defer></script>
 
@@ -120,11 +125,39 @@
   #shopify-section-{{ section.id }} .slider-nav__btn:hover {
     background-color: rgba(0, 0, 0, 0.8);
   }
+
+  {%- comment -%}
+    "Because you viewed <product>" under each card - see assets/ymal-inspired.js.
+  {%- endcomment -%}
+  #shopify-section-{{ section.id }} .ymal-ibyv__reason {
+    margin: 6px 0 0;
+    font-size: 12px;
+    line-height: 1.4;
+    opacity: 0.7;
+  }
+
+  {%- comment -%}
+    Row width cap and phone title padding/line-height, as in ymal-widget.liquid,
+    so the left-justified title and the cards line up with the YMAL row and the
+    title's letters are not clipped on phones.
+  {%- endcomment -%}
+  {%- if section.settings.max_width > 0 -%}
+  #shopify-section-{{ section.id }} .container {
+    max-width: {{ section.settings.max_width }}px;
+    margin-inline: auto;
+  }
+  {%- endif -%}
+  @media (max-width: 767px) {
+    #shopify-section-{{ section.id }} .container--not-mobile .has-paging__title {
+      padding-inline-start: var(--container-pad-x);
+      line-height: 1;
+    }
+  }
 </style>
 
 {% schema %}
 {
-  "name": "YMAL Inspired By Your Views",
+  "name": "IBYV",
   "class": "section-product-grid",
   "enabled_on": {
     "templates": ["product"]
@@ -144,7 +177,25 @@
       "max": 12,
       "step": 1,
       "default": 4,
-      "info": "Built from the top 4 Featured products of the shopper's last 5 viewed products. Shows fewer when fewer qualify, and hides entirely when none do. Requires the Recently Viewed recorder in theme.liquid."
+      "info": "Built from the top 4 Featured products of the shopper's last 5 recently viewed products, latest view first. Shows fewer when fewer qualify, and hides entirely when none do. Requires the Recently Viewed recorder in theme.liquid."
+    },
+    {
+      "type": "range",
+      "id": "max_age_days",
+      "label": "Only use views from the last",
+      "min": 7,
+      "max": 90,
+      "step": 1,
+      "unit": "d",
+      "default": 30,
+      "info": "Products the shopper viewed longer ago than this are ignored. With no view inside the window, the row hides."
+    },
+    {
+      "type": "text",
+      "id": "reason_label",
+      "label": "Reason under each card",
+      "default": "Because you viewed",
+      "info": "Followed by the name of the product they viewed. Leave empty to hide the line."
     },
     {
       "type": "range",
@@ -166,6 +217,17 @@
       "id": "full_width",
       "label": "Full page width",
       "default": false
+    },
+    {
+      "type": "range",
+      "id": "max_width",
+      "label": "Maximum row width",
+      "min": 0,
+      "max": 2400,
+      "step": 40,
+      "default": 1360,
+      "unit": "px",
+      "info": "0 uses the theme's own width. 1360 matches the YMAL row on the product templates."
     }
   ],
   "presets": [
